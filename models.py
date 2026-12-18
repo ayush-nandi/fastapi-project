@@ -1,9 +1,9 @@
 from pydantic import BaseModel
+from datetime import date
 
 class Product(BaseModel):
-    id: int
+    product_id: str
     name: str
     price: float
     quantity: int
-    total_price: float
-
+    date_added: date
