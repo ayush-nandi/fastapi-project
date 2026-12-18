@@ -1,12 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { productsApi } from "./api.js";
 
 const today = () => {
   const date = new Date();
   const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return localDate.toISOString().slice(0, 10);
 };
-
-const initialProducts = [];
 
 const currency = new Intl.NumberFormat("en-IN", {
   style: "currency",
@@ -16,13 +15,36 @@ const currency = new Intl.NumberFormat("en-IN", {
 
 const formatCurrency = (value) => currency.format(value);
 
-const formatDate = (value) =>
-  new Intl.DateTimeFormat("en-IN", {
+const formatDate = (value) => value
+  ? new Intl.DateTimeFormat("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
     timeZone: "UTC",
-  }).format(new Date(`${value}T00:00:00Z`));
+  }).format(new Date(`${value}T00:00:00Z`))
+  : "Not recorded";
+
+function decodeProduct(product) {
+  if (
+    !product ||
+    !Number.isInteger(Number(product.id)) ||
+    typeof product.product_id !== "string" ||
+    typeof product.name !== "string" ||
+    !Number.isFinite(Number(product.price)) ||
+    !Number.isFinite(Number(product.quantity))
+  ) {
+    throw new Error("The API returned a product with missing or invalid fields.");
+  }
+
+  return {
+    id: Number(product.id),
+    productId: product.product_id,
+    name: product.name,
+    price: Number(product.price),
+    quantity: Number(product.quantity),
+    dateAdded: product.date_added || null,
+  };
+}
 
 const emptyProductForm = () => ({
   productId: "",
@@ -88,6 +110,7 @@ function ProductDialog({ open, product, onClose, onSave, products }) {
   const dialogRef = useRef(null);
   const [form, setForm] = useState(emptyProductForm);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const closeDialog = () => {
     setForm(emptyProductForm());
@@ -119,26 +142,32 @@ function ProductDialog({ open, product, onClose, onSave, products }) {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
   };
 
-  const submitProduct = (event) => {
+  const submitProduct = async (event) => {
     event.preventDefault();
     const productId = form.productId.trim();
     if (products.some((item) => (
-      item.productId !== product.productId &&
+      item.id !== product?.id &&
       item.productId.toLowerCase() === productId.toLowerCase()
     ))) {
       setError("Another product already uses that product ID.");
       return;
     }
 
-    onSave(product.productId, {
-      productId,
-      name: form.name.trim(),
-      price: Number(form.price),
-      quantity: Number(form.quantity),
-      dateAdded: form.dateAdded,
-    });
-    setForm(emptyProductForm());
+    setSaving(true);
     setError("");
+    try {
+      await onSave(product?.id ?? null, {
+        productId,
+        name: form.name.trim(),
+        price: Number(form.price),
+        quantity: Number(form.quantity),
+        dateAdded: form.dateAdded,
+      });
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -154,7 +183,7 @@ function ProductDialog({ open, product, onClose, onSave, products }) {
       <div className="dialog-heading">
         <div>
           <p className="eyebrow">Product details</p>
-          <h2 id="dialog-title">Edit product</h2>
+          <h2 id="dialog-title">{product ? "Edit product" : "Add a product"}</h2>
         </div>
         <button className="icon-button dialog-close" type="button" onClick={closeDialog} aria-label="Close dialog">
           <Icon name="close" size={19} />
@@ -235,7 +264,7 @@ function ProductDialog({ open, product, onClose, onSave, products }) {
         <div className="dialog-actions">
           <button className="button button--quiet" type="button" onClick={closeDialog}>Cancel</button>
           <button className="button button--primary" type="submit">
-            Save changes
+            {saving ? "Saving…" : product ? "Save changes" : "Add product"}
           </button>
         </div>
       </form>
@@ -245,13 +274,30 @@ function ProductDialog({ open, product, onClose, onSave, products }) {
 
 function DeleteProductDialog({ product, onClose, onConfirm }) {
   const dialogRef = useRef(null);
+  const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (product && !dialog.open) dialog.showModal();
+    if (product && !dialog.open) {
+      setError("");
+      dialog.showModal();
+    }
     if (!product && dialog.open) dialog.close();
   }, [product]);
+
+  const confirmDelete = async () => {
+    setDeleting(true);
+    setError("");
+    try {
+      await onConfirm();
+    } catch (deleteError) {
+      setError(deleteError.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <dialog
@@ -268,12 +314,14 @@ function DeleteProductDialog({ product, onClose, onConfirm }) {
           <div className="confirm-icon"><Icon name="trash" size={20} /></div>
           <h2 id="delete-title">Delete this product?</h2>
           <p>
-            <strong>{product.name}</strong> will be removed from this page. This change is temporary
-            until a backend is connected.
+            <strong>{product.name}</strong> will be permanently removed from your inventory.
           </p>
+          {error && <p className="form-error" role="alert">{error}</p>}
           <div className="dialog-actions">
             <button className="button button--quiet" type="button" onClick={onClose}>Cancel</button>
-            <button className="button button--danger" type="button" onClick={onConfirm}>Delete product</button>
+            <button className="button button--danger" type="button" onClick={confirmDelete} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete product"}
+            </button>
           </div>
         </>
       )}
@@ -282,7 +330,9 @@ function DeleteProductDialog({ product, onClose, onConfirm }) {
 }
 
 export default function App() {
-  const [products, setProducts] = useState(initialProducts);
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("dateAdded");
   const [sortDirection, setSortDirection] = useState("desc");
@@ -290,6 +340,28 @@ export default function App() {
   const [editingProduct, setEditingProduct] = useState(null);
   const [productToDelete, setProductToDelete] = useState(null);
   const [notice, setNotice] = useState("");
+
+  const loadProducts = useCallback(async (signal) => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const response = await productsApi.list(signal);
+      if (!Array.isArray(response)) {
+        throw new Error("The API response for products must be a list.");
+      }
+      setProducts(response.map(decodeProduct));
+    } catch (error) {
+      if (error.name !== "AbortError") setLoadError(error.message);
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadProducts(controller.signal);
+    return () => controller.abort();
+  }, [loadProducts]);
 
   const filteredProducts = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -302,6 +374,8 @@ export default function App() {
       .sort((a, b) => {
         const left = sortBy === "totalPrice" ? a.price * a.quantity : a[sortBy];
         const right = sortBy === "totalPrice" ? b.price * b.quantity : b[sortBy];
+        if (sortBy === "dateAdded" && !left && right) return 1;
+        if (sortBy === "dateAdded" && left && !right) return -1;
         const comparison = typeof left === "number" ? left - right : String(left).localeCompare(String(right));
         return sortDirection === "asc" ? comparison : -comparison;
       });
@@ -315,19 +389,26 @@ export default function App() {
     setEditingProduct(null);
   };
 
-  const saveProduct = (originalId, updatedProduct) => {
-    setProducts((current) => current.map((product) => (
-      product.productId === originalId ? updatedProduct : product
-    )));
+  const saveProduct = async (originalId, updatedProduct) => {
+    const response = originalId === null
+      ? await productsApi.create(updatedProduct)
+      : await productsApi.update(originalId, updatedProduct);
+    const savedProduct = decodeProduct(response);
+    setProducts((current) => originalId === null
+      ? [savedProduct, ...current]
+      : current.map((product) => product.id === originalId ? savedProduct : product));
     setSearch("");
     closeProductDialog();
-    setNotice(`${updatedProduct.name} updated.`);
+    setNotice(originalId === null
+      ? `${savedProduct.name} added to your inventory.`
+      : `${savedProduct.name} updated.`);
     window.setTimeout(() => setNotice(""), 3200);
   };
 
-  const deleteProduct = () => {
+  const deleteProduct = async () => {
     if (!productToDelete) return;
-    setProducts((current) => current.filter((product) => product.productId !== productToDelete.productId));
+    await productsApi.remove(productToDelete.id);
+    setProducts((current) => current.filter((product) => product.id !== productToDelete.id));
     setNotice(`${productToDelete.name} deleted.`);
     setProductToDelete(null);
     window.setTimeout(() => setNotice(""), 3200);
@@ -357,8 +438,8 @@ export default function App() {
         <div className="sidebar-note">
           <span className="status-dot" />
           <div>
-            <strong>Backend not connected</strong>
-            <p>Edits and deletions are temporary.</p>
+            <strong>{loadError ? "Backend unavailable" : loading ? "Loading products" : "API connected"}</strong>
+            <p>{loadError ? "Check the connection and try again." : "Products come from your database."}</p>
           </div>
         </div>
       </aside>
@@ -382,15 +463,18 @@ export default function App() {
               <p className="eyebrow">Your store</p>
               <h1 id="page-title">Product inventory</h1>
               <p className="page-subtitle">A clear view of the products, prices, and quantities in your store.</p>
-              <p className="backend-note" id="backend-note">
-                Connect a backend to add products and save changes.
+              <p className="backend-note" id="backend-note" role={loadError ? "alert" : undefined}>
+                {loadError || "Products and changes are saved through the FastAPI backend."}
               </p>
             </div>
             <button
               className="button button--primary add-button"
               type="button"
-              disabled
-              title="Connect a backend before adding products."
+              disabled={loading || Boolean(loadError)}
+              onClick={() => {
+                setEditingProduct(null);
+                setDialogOpen(true);
+              }}
               aria-describedby="backend-note"
             >
               <Icon name="plus" size={18} />
@@ -475,6 +559,14 @@ export default function App() {
             </div>
 
             <div className="table-scroll" role="region" aria-label="Product inventory list" tabIndex="0">
+              {loadError && (
+                <div className="load-error">
+                  <p>Products could not be loaded from the backend.</p>
+                  <button className="button button--quiet" type="button" onClick={() => void loadProducts()}>
+                    Try again
+                  </button>
+                </div>
+              )}
               <table className="product-table">
                 <thead>
                   <tr>
@@ -489,13 +581,17 @@ export default function App() {
                 </thead>
                 <tbody>
                   {filteredProducts.map((product) => (
-                    <tr key={product.productId}>
+                    <tr key={product.id}>
                       <td><span className="product-id">{product.productId}</span></td>
                       <th scope="row" className="product-name">{product.name}</th>
                       <td className="number-cell">{formatCurrency(product.price)}</td>
                       <td className="number-cell"><span className="quantity-value">{product.quantity}</span></td>
                       <td className="number-cell total-cell">{formatCurrency(product.price * product.quantity)}</td>
-                      <td><time dateTime={product.dateAdded}>{formatDate(product.dateAdded)}</time></td>
+                      <td>
+                        {product.dateAdded
+                          ? <time dateTime={product.dateAdded}>{formatDate(product.dateAdded)}</time>
+                          : <span className="unrecorded-date">{formatDate(product.dateAdded)}</span>}
+                      </td>
                       <td className="actions-cell">
                         <div className="row-actions">
                           <button
@@ -523,14 +619,14 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
-              {filteredProducts.length === 0 && (
+              {!loading && !loadError && filteredProducts.length === 0 && (
                 <div className="empty-state">
                   <span className="empty-icon"><Icon name="search" size={21} /></span>
                   <h3>{search ? "No products found" : "No products yet"}</h3>
                   <p>
                     {search
                       ? "Try another product name or ID."
-                      : "Your list is empty. Connect a backend to load your store products."}
+                      : "Your inventory is empty. Add a product to get started."}
                   </p>
                   {search && <button className="text-button" type="button" onClick={() => setSearch("")}>Clear search</button>}
                 </div>
@@ -538,14 +634,21 @@ export default function App() {
             </div>
 
             <div className="panel-footer">
-              <span><span className="footer-dot" /> Sorted by {sortBy === "dateAdded" ? "date added" : sortBy === "totalPrice" ? "total price" : sortBy === "price" ? "price per unit" : "quantity"}, {directionLabels[sortDirection].toLowerCase()}</span>
+              <span>
+                <span className="footer-dot" />
+                {loading
+                  ? "Loading products…"
+                  : loadError
+                    ? "Backend connection failed"
+                    : `Sorted by ${sortBy === "dateAdded" ? "date added" : sortBy === "totalPrice" ? "total price" : sortBy === "price" ? "price per unit" : "quantity"}, ${directionLabels[sortDirection].toLowerCase()}`}
+              </span>
               <span>Values shown in INR</span>
             </div>
           </section>
 
           <footer className="page-footer">
             <span><Icon name="sparkle" size={15} /> Built for a simple store workflow</span>
-              <span>No products loaded · Backend connection required</span>
+            <span>Inventory connected to FastAPI</span>
           </footer>
         </div>
       </main>

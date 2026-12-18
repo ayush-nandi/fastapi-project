@@ -7,3 +7,10 @@ class Product(BaseModel):
     price: float
     quantity: int
     date_added: date
+
+class ProductResponse(Product):
+    id: int
+    date_added: date | None
+    total_price: float | None = None
+
+    model_config = {"from_attributes": True}
