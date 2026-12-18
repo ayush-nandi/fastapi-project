@@ -1,48 +1,60 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 from models import Product
+from database import SessionLocal, engine
+import database_models
+from sqlalchemy.orm import Session
 
 app = FastAPI()
+
+database_models.Base.metadata.create_all(bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 @app.get("/")
 def greet():
     return "Welcome to My FastAPI Application!"
 
-products = [
-    Product(id=1, name="Product 1", price=10.0, quantity=5, total_price=50.0),
-    Product(id=2, name="Product 2", price=15.0, quantity=3, total_price=45.0),
-    Product(id=3, name="Product 3", price=7.0, quantity=10, total_price=70.0),
-    Product(id=4, name="Product 4", price=20.0, quantity=2, total_price=40.0),
-]
-
 @app.get("/products")
-def get_products():
-    return products
+def get_products(db: Session = Depends(get_db)):
+    db_products = db.query(database_models.Product).all()
+    return db_products
 
 @app.get("/product/{id}")
-def get_by_id(id: int):
-    for product in products:
-        if product.id == id:
-            return product
-    return {"error": "Product not found"}
+def get_by_id(id: int, db: Session = Depends(get_db)):
+    db_product = db.query(database_models.Product).filter(database_models.Product.id == id).first()
+    if db_product:
+        return db_product
+    return "Product Not Found"
 
 @app.post("/product")
-def add_product(product: Product):
-    products.append(product)
+def add_product(product: Product, db: Session = Depends(get_db)):
+    db.add(database_models.Product(**product.model_dump()))
+    db.commit()
     return product
 
 @app.put("/product/{id}")
-def update_product(id: int, updated_product: Product):
-    for i in range(len(products)):
-        if products[i].id == id:
-            products[i] = updated_product
-            return updated_product
-    return {"error": "Product not found"}
+def update_product(id: int, updated_product: Product, db: Session = Depends(get_db)):
+    db_product = db.query(database_models.Product).filter(database_models.Product.id == id).first()
+    if db_product:
+        db_product.name = updated_product.name
+        db_product.price = updated_product.price
+        db_product.quantity = updated_product.quantity
+        db_product.total_price = updated_product.total_price
+        db.commit()
+    else:
+        return "Product not found"
 
 @app.delete("/product/{id}")
-def delete_product(id: int):
-    for i in range(len(products)):
-        if products[i].id == id:
-            products.pop(i)
-            return "Product deleted successfully"
-    return {"error": "Product not found"}
+def delete_product(id: int, db: Session = Depends(get_db)):
+    db_product = db.query(database_models.Product).filter(database_models.Product.id == id).first()
+    if db_product:
+        db.delete(db_product)
+        db.commit()
+    else:
+        return "Product not found"
 
